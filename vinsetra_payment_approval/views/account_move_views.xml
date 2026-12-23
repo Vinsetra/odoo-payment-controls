@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- The bill: the approver's button, Pay hidden while the supplier is held, and a banner that says why. They have the
+         group of the fields they read (models/account_move.py), or Odoo warns that a portal user could open the form. -->
+    <record id="view_move_form_payment_approval" model="ir.ui.view">
+        <field name="name">account.move.form.vinsetra_payment_approval</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_move_form"/>
+        <field name="arch" type="xml">
+            <button id="account_invoice_payment_btn" position="before">
+                <field name="vinsetra_payment_held" invisible="1"/>
+                <field name="vinsetra_can_approve" invisible="1"/>
+                <field name="vinsetra_approval_shown" invisible="1"/>
+                <button name="action_vinsetra_approve_payment" type="object" string="Approve payment"
+                        class="oe_highlight" invisible="not vinsetra_can_approve" groups="base.group_user"
+                        context="{'vinsetra_approval_shown': vinsetra_approval_shown}"/>
+            </button>
+            <button id="account_invoice_payment_btn" position="attributes">
+                <attribute name="invisible" add="vinsetra_payment_held" separator=" or "/>
+            </button>
+            <button id="account_invoice_payment_secondary_btn" position="attributes">
+                <attribute name="invisible" add="vinsetra_payment_held" separator=" or "/>
+            </button>
+            <sheet position="before">
+                <div class="alert alert-warning mb-0" role="alert" groups="base.group_user"
+                     invisible="not vinsetra_payment_held">
+                    <field name="vinsetra_approval_note"/>
+                </div>
+                <div class="alert alert-info mb-0" role="alert" groups="base.group_user"
+                     invisible="vinsetra_payment_held or not vinsetra_approved_by_id or state != 'posted'">
+                    Payment approved by <field name="vinsetra_approved_by_id" class="oe_inline" readonly="1"
+                                               options="{'no_open': True}"/>
+                    on <field name="vinsetra_approved_at" class="oe_inline" readonly="1"/>.
+                </div>
+            </sheet>
+            <!-- "Mark Done" on the request approves the payment: the banner and the buttons follow without a reload. -->
+            <chatter position="attributes">
+                <attribute name="reload_on_activity">True</attribute>
+            </chatter>
+        </field>
+    </record>
+
+    <!-- The bills that wait, a filter in the lists of vendor bills only (account/views/account_move_views.xml,
+         view_account_bill_filter, a primary view): a customer invoice never waits. Its own group between separators. -->
+    <record id="view_account_invoice_filter_waiting_approval" model="ir.ui.view">
+        <field name="name">account.move.search.vinsetra_payment_approval</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_account_bill_filter"/>
+        <field name="arch" type="xml">
+            <filter name="late" position="after">
+                <separator/>
+                <filter name="vinsetra_waiting_approval" string="Waiting for approval"
+                        domain="[('vinsetra_payment_waiting', '=', True)]"/>
+            </filter>
+        </field>
+    </record>
+</odoo>

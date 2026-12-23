@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Odoo keeps its menu "Vendor Pricelists" under Purchase / Configuration, which only a Purchase administrator sees
+         (purchase/views/purchase_views.xml, menu_purchase_config). Whoever keeps the supplier records gets the same list under
+         Purchase / Products. -->
+    <menuitem id="menu_vendor_pricelists_supplier_records" name="Vendor Pricelists"
+        parent="purchase.menu_purchase_products" action="product.product_supplierinfo_type_action"
+        groups="vinsetra_account_bank_guard.group_supplier_records" sequence="30"/>
+    <!-- Odoo shows bank accounts on a contact's page "Invoicing" (account/views/partner_view.xml), which only the users of
+         Invoicing see. Buyers who may enter accounts get the list under Purchase / Orders, beside the vendors, and need no
+         right to post or pay bills for it. -->
+    <menuitem id="menu_vendor_bank_accounts" name="Vendor Bank Accounts"
+        parent="purchase.menu_procurement_management" action="account.action_account_supplier_accounts"
+        groups="vinsetra_account_bank_guard.group_supplier_records,purchase.group_purchase_manager" sequence="16"/>
+    <!-- Whoever checks the accounts and trusts them gets the same list in Invoicing, beside the vendors. -->
+    <menuitem id="menu_bank_accounts_to_check" name="Vendor Bank Accounts"
+        parent="account.menu_finance_payables" action="account.action_account_supplier_accounts"
+        groups="account.group_validate_bank_account" sequence="210"/>
+</odoo>

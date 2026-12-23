@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form_payment_approval" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.vinsetra_payment_approval</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="account.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <block id="print_vendor_checks_setting_container" position="inside">
+                <setting id="vinsetra_payment_approval" string="Payment approval" company_dependent="1"
+                         help="A supplier whose bills come to more than the limit in 30 days is paid only after the approver agrees; nobody approves a bill they posted or changed after it was posted. Zero turns it off.">
+                    <div class="content-group">
+                        <div class="row mt8">
+                            <label for="vinsetra_approval_limit" string="Limit" class="col-lg-4 o_light_label"/>
+                            <field name="vinsetra_approval_limit"/>
+                        </div>
+                        <div class="row">
+                            <label for="vinsetra_approver_id" string="Approver" class="col-lg-4 o_light_label"/>
+                            <field name="vinsetra_approver_id" options="{'no_create': True}"/>
+                        </div>
+                    </div>
+                </setting>
+            </block>
+        </field>
+    </record>
+</odoo>

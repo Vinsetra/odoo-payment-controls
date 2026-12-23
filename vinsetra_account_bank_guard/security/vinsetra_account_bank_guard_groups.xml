@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- For a buyer who keeps the supplier records and approves no order above the company's limit. In Odoo both come with
+         Purchase / Administrator: its access lines on res.partner and product.supplierinfo
+         (purchase/security/ir.model.access.csv, access_res_partner_purchase_manager,
+         access_product_supplierinfo_purchase_manager) and the right to approve any amount
+         (purchase/models/purchase_order.py, _approval_allowed).
+         "Contact / Creation" would open res.partner too, but it lifts this module's rule of outside contacts
+         (models/res_partner_bank.py, scope_binds). No implied groups: the person needs Purchase / User beside it. -->
+    <record id="group_supplier_records" model="res.groups">
+        <field name="name">Supplier records</field>
+        <field name="comment">Creates and changes contacts and vendor prices, and enters the bank accounts of outside contacts, without the right to approve purchase orders above the company's limit.</field>
+    </record>
+</odoo>

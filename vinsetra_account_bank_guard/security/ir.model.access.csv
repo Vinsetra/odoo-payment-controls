@@ -1,0 +1,5 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_res_partner_bank_purchase_manager,res.partner.bank purchase manager,base.model_res_partner_bank,purchase.group_purchase_manager,1,1,1,0
+access_res_partner_supplier_records,res.partner supplier records,base.model_res_partner,group_supplier_records,1,1,1,0
+access_res_partner_bank_supplier_records,res.partner.bank supplier records,base.model_res_partner_bank,group_supplier_records,1,1,1,0
+access_product_supplierinfo_supplier_records,product.supplierinfo supplier records,product.model_product_supplierinfo,group_supplier_records,1,1,1,0

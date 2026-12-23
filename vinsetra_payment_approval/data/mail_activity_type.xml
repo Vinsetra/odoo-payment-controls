@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- The approval request: an activity of this type on a waiting bill, assigned to the approver. Odoo makes and removes
+         them (models/account_move.py, `_vinsetra_approval_sync_requests`). A late sequence, so that Odoo never offers it as the
+         first type for a bill (mail/models/mail_activity.py, `_default_activity_type_for_model`). -->
+    <record id="mail_activity_type_approve_payment" model="mail.activity.type">
+        <field name="name">Approve payment</field>
+        <field name="summary">Approve the payment of this bill</field>
+        <field name="res_model">account.move</field>
+        <field name="icon">fa-check-square-o</field>
+        <field name="category">default</field>
+        <field name="delay_count">0</field>
+        <field name="sequence">99</field>
+    </record>
+</odoo>
