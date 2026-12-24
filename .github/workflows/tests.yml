@@ -1,0 +1,51 @@
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+defaults:
+  run:
+    # With pipefail, which the default shell lacks: a failed test must not hide behind `tee`.
+    shell: bash
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Bank Account Guard alone
+            modules: vinsetra_account_bank_guard
+          - name: Vendor Payment Approval alone
+            modules: vinsetra_payment_approval
+          - name: Both modules together
+            modules: vinsetra_account_bank_guard,vinsetra_payment_approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MODULES: ${{ matrix.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No background vacuum: a test is one open transaction, so a vacuum in the middle of it counts 0 rows in the tables
+      # the test fills, and PostgreSQL then plans its searches for empty tables.
+      - name: Start PostgreSQL
+        run: |
+          docker network create odoo
+          docker run --detach --name db --network odoo --env POSTGRES_USER=odoo --env POSTGRES_PASSWORD=odoo \
+            postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 \
+            -c autovacuum=off -c fsync=off
+      - name: Install the modules and run their tests
+        run: |
+          docker run --rm --network odoo --volume "$PWD:/mnt/extra-addons:ro" \
+            odoo:19.0-20261215@sha256:0b0bac1f55c6d36fbad228601eba490ba7ac819d8e08eb8c25221675ebc10de7 \
+            odoo -d test_payment_controls -i "$MODULES" --test-tags "/${MODULES//,/,/}" --stop-after-init 2>&1 | tee odoo.log
+      # Odoo says nothing about a test it did not load, and counts a skipped one as run.
+      - name: Check that every test ran
+        run: |
+          written=$(for module in ${MODULES//,/ }; do cat "$module"/tests/*.py; done | grep -c '^    def test_')
+          echo "Tests in the code: $written"
+          if grep -E ' odoo\.addons\.[^ ]+: skipped ' odoo.log; then exit 1; fi
+          grep -F "0 failed, 0 error(s) of $written tests" odoo.log
