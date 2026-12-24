@@ -9,7 +9,7 @@
                    "nothing is matched with the waiting bill but a credit note. A draft bill is not paid while a "
                    "limit is set. Nobody approves a bill they posted or changed after it was posted. What it does, "
                    "what it does not cover, and why: https://github.com/Vinsetra/odoo-payment-controls",
-    "version": "19.0.1.0.0",
+    "version": "19.0.1.1.0",
     "category": "Accounting/Accounting",
     "license": "LGPL-3",
     "author": "Vinsetra",

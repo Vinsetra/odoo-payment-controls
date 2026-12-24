@@ -16,7 +16,8 @@ the bill.
 
 The judgment is stored with what it was made on (`vinsetra_judged_key`: type, company, suppliers, date and amounts), and the
 approval with what it was given on, the recipient bank account too. A bill waits while it is posted and open, the limit
-is set, and it needs approval or was changed after it was judged, unless an approval was given on what it is now. The
+is set, and it needs approval or was changed after it was judged, unless an approval was given on what it is now. A bill is
+open too while the entry that settles it is a draft: such an entry can be rewritten before it is posted again. The
 bank account of a posted bill can be changed, and code can change the rest; every check reads the bill as it is, so such a
 change makes the bill wait again, and the person who made it does not approve it (`_vinsetra_approval_watch`).
 
@@ -52,6 +53,7 @@ from .common import (
     DAYS,
     JUDGED_TYPES,
     OPEN,
+    PAID_BY_A_DRAFT,
     POSTERS_KEY,
     SENT,
     UNPAID,
@@ -59,6 +61,7 @@ from .common import (
     Posters,
     Watched,
     computing,
+    exchanging,
     key_amount,
     money_lines,
     stamped,
@@ -76,7 +79,10 @@ COMPUTED = ("amount_total", "amount_total_signed", "amount_residual", "payment_s
 # Odoo's own block of a payment and its end write these as the user (account/models/account_move.py,
 # `action_toggle_block_payment`).
 BLOCK = ("blocked", "not_paid")
-# A write of one of these on a posted document may change what it was judged on.
+# The status of the bills made in Odoo's Invoicing app before Accounting was installed. Odoo never computes it anew
+# (account/models/account_move.py, `_compute_payment_state`) and offers no payment of such a bill.
+LEGACY = "invoicing_legacy"
+# A write of one of these on a posted document may change what it was judged on (`_vinsetra_approval_may_change`).
 CHANGES = (
     "partner_id", "invoice_date", "date", "line_ids", "invoice_line_ids", "partner_bank_id", "company_id", "journal_id",
     "currency_id",
@@ -163,9 +169,12 @@ class AccountMove(models.Model):
 
     def _vinsetra_approval_owed(self):
         """The lines that say what the document owes: those Odoo pays and reads the open amount from (`payment_term`),
-        whatever the type of their account is now, and every other line on a payable account."""
-        return self.line_ids.filtered(
-            lambda line: line.display_type == "payment_term" or line.account_type == "liability_payable")
+        whatever the type of their account is now, and every other line on a payable account. They keep the prefetch of
+        the lines, which `filtered` drops: else each of 200 bills of one payment would be read by a query of its own."""
+        lines = self.line_ids
+        return lines.filtered(
+            lambda line: line.display_type == "payment_term" or line.account_type == "liability_payable"
+        ).with_prefetch(lines._prefetch_ids)
 
     def _vinsetra_approval_suppliers(self):
         """The commercial entities the document is owed to, as the contacts are now: that of the contact it is made out to
@@ -220,9 +229,11 @@ class AccountMove(models.Model):
 
     def _vinsetra_approval_open(self):
         """Still to be paid by its own lines: a link to a payment with no journal entry marks a bill paid (OPEN) and
-        leaves its amount open."""
+        leaves its amount open, and a match with an entry that is not posted pays nothing yet (PAID_BY_A_DRAFT)."""
         self.ensure_one()
-        return self.payment_state in UNPAID or not (self.currency_id or self.company_currency_id).is_zero(self.amount_residual)
+        return (self.payment_state in UNPAID
+                or not (self.currency_id or self.company_currency_id).is_zero(self.amount_residual)
+                or any(entry.state != "posted" for entry in self._vinsetra_approval_settled_by().debit_move_id.move_id))
 
     def _vinsetra_approval_lacking(self):
         """Whether this bill, open or settled, needs an approval that it does not have."""
@@ -253,30 +264,54 @@ class AccountMove(models.Model):
         return Move.search([("partner_id", "in", contacts.ids), *domain]) | Move.search([("line_ids", "any", owed), *domain])
 
     @api.model
+    def _vinsetra_approval_search_waiting(self, domain, contacts=None):
+        """The bills that match the domain and wait for approval, those owed to these contacts when they are given. The bills
+        settled by a draft are searched apart, for the reason given above."""
+        Move = self.env["account.move"].sudo()
+        domain = [("state", "=", "posted"), ("vinsetra_judged_key", "!=", False), *domain]
+        bills = Move.browse()
+        for still_open in (OPEN, PAID_BY_A_DRAFT):
+            asked = [*domain, *still_open]
+            bills |= Move.search(asked) if contacts is None else self._vinsetra_approval_owed_to(contacts, asked)
+        return bills._vinsetra_approval_waiting()
+
+    @api.model
     def _vinsetra_approval_contacts(self, domain):
         """Contacts, the archived ones too: an archived contact keeps its bills."""
         return self.env["res.partner"].sudo().with_context(active_test=False).search(domain)
 
     @api.model
-    def _vinsetra_approval_waiting_for(self, company, partners):
-        """The bills under the root of the company that wait for approval and are owed to the commercial entities of
-        these partners."""
+    def _vinsetra_approval_waiting_for(self, company, entities):
+        """The bills under the root of the company that wait for approval and are owed to these commercial entities. They are
+        taken as they are: a write over the API can name as an entity a contact that has another entity itself."""
         rules = company.root_id.sudo()
-        if not partners or rules.currency_id.compare_amounts(rules.vinsetra_approval_limit, 0.0) <= 0:
+        if not entities or rules.currency_id.compare_amounts(rules.vinsetra_approval_limit, 0.0) <= 0:
             return self.env["account.move"].sudo()
-        contacts = self._vinsetra_approval_contacts([("commercial_partner_id", "in", partners.commercial_partner_id.ids)])
-        return self._vinsetra_approval_owed_to(contacts, [
-            ("company_id", "child_of", rules.id), ("state", "=", "posted"), ("vinsetra_judged_key", "!=", False), *OPEN,
-        ])._vinsetra_approval_waiting()
+        contacts = self._vinsetra_approval_contacts([("commercial_partner_id", "in", entities.ids)])
+        return self._vinsetra_approval_search_waiting([("company_id", "child_of", rules.id)], contacts)
 
     # ---- the judgment
 
-    def _vinsetra_approval_has_money(self):
-        """Whether anything but a credit note is matched with this bill, or a payment sent out is linked to it."""
+    def _vinsetra_approval_settled_by(self):
+        """The matches of what these bills owe. The entry Odoo makes for a tax due on payment is matched with another line of
+        the bill (account/models/account_partial_reconcile.py, `_create_tax_cash_basis_moves`) and settles nothing."""
+        return self._vinsetra_approval_owed().matched_debit_ids
+
+    def _vinsetra_approval_books_nothing(self, entry):
+        """Whether this entry, matched with the bill, moves no money: a credit note, or the exchange difference entry Odoo made
+        for a match of the bill, with no line on an account money moves through (common.py, `money_lines`). The lines of the
+        second stay as Odoo made them (account_move_line.py, `_vinsetra_approval_differences`)."""
         self.ensure_one()
-        matched = self.line_ids.matched_debit_ids.debit_move_id.move_id
-        return any(move.move_type != CREDIT_NOTE for move in matched) or any(
-            payment._vinsetra_approval_sent_out() for payment in self.matched_payment_ids)
+        made_by_odoo = self._vinsetra_approval_settled_by().exchange_move_id
+        return (entry.move_type == CREDIT_NOTE or entry in made_by_odoo) and not money_lines(entry.line_ids)
+
+    def _vinsetra_approval_has_money(self):
+        """Whether money is matched with this bill, or a payment sent out is linked to it."""
+        self.ensure_one()
+        return any(
+            not self._vinsetra_approval_books_nothing(entry)
+            for entry in self._vinsetra_approval_settled_by().debit_move_id.move_id
+        ) or any(payment._vinsetra_approval_sent_out() for payment in self.matched_payment_ids)
 
     def _vinsetra_approval_window_total(self, pending, counted):
         """The largest sum of the supplier's bills, posted or paid, in a period of DAYS days that holds this bill's date;
@@ -320,7 +355,6 @@ class AccountMove(models.Model):
 
     def _vinsetra_approval_judge(self, posters):
         moves = self.sudo()
-        moves.filtered(lambda move: move.move_type == CREDIT_NOTE)._vinsetra_approval_check_credit_notes()
         batch = moves.filtered(lambda move: move.move_type in JUDGED_TYPES)
         batch = batch.sorted(lambda move: (move._vinsetra_approval_day(), move.id))
         batch._vinsetra_approval_lock_suppliers()
@@ -341,14 +375,18 @@ class AccountMove(models.Model):
                 "vinsetra_posted_by_id": (posters.get(move.id) or self.env.user).id,
                 "vinsetra_changed_by_ids": [Command.clear()],
             })
+        # After the bills: what is posted together with the bill it settles is read against the judgment of that bill.
+        moves.filtered(lambda move: move.move_type == CREDIT_NOTE)._vinsetra_approval_check_credit_notes()
+        moves._vinsetra_approval_check_settling()
         batch._vinsetra_approval_sync_requests()
 
     @api.model
     def _vinsetra_approval_judged_under(self, contacts):
-        """The posted bills of these contacts, and of those under them, by their id: what each is now, and the sum it stands
-        in, read where a larger one could make it wait. Taken before the contacts change
+        """The posted bills of these contacts, and of those under them or with one of them as their entity, by their id: what
+        each is now, and the sum it stands in, read where a larger one could make it wait. Taken before the contacts change
         (`_vinsetra_approval_follow_supplier`)."""
-        contacts = self._vinsetra_approval_contacts([("id", "child_of", contacts.ids)])
+        contacts = self._vinsetra_approval_contacts([
+            "|", ("id", "child_of", contacts.ids), ("commercial_partner_id", "in", contacts.ids)])
         bills = self._vinsetra_approval_owed_to(contacts, [("state", "=", "posted"), ("vinsetra_judged_key", "!=", False)])
         counted = {}
         return {bill.id: (bill._vinsetra_approval_bill_key(),
@@ -392,19 +430,58 @@ class AccountMove(models.Model):
         as_judged._vinsetra_approval_sync_requests()
 
     def _vinsetra_approval_forget(self):
-        """A bill that leaves posted forgets its judgment and its approval: posted again, it is judged again. A credit note
-        that leaves posted settles no bill that lacks its approval any more: such a match is removed, for the note can be
-        rewritten as a draft, or cancelled by a write of its state, which keeps its matches."""
+        """A bill that leaves posted forgets its judgment and its approval: posted again, it is judged again. A bill settled by
+        an entry that leaves posted is open again (`_vinsetra_approval_open`); the match stays, as in Odoo, so that Pay does not
+        propose the whole bill after a correction of the entry."""
         moves = self.sudo()
         marked = moves.filtered(lambda move: move.vinsetra_judged_key or move.vinsetra_approved_key)
         if marked:
             stamping(marked).write(dict.fromkeys(STORED, False))
-        notes = moves.filtered(lambda move: move.move_type == CREDIT_NOTE)
-        notes.line_ids.matched_credit_ids.filtered(
-            lambda match: match.credit_move_id.move_id._vinsetra_approval_lacking()).unlink()
-        moves._vinsetra_approval_sync_requests()
+        (moves | moves._vinsetra_approval_settles())._vinsetra_approval_sync_requests()
+
+    def _vinsetra_approval_settles(self):
+        """The bills these entries are matched with, by a line that says what the bill owes."""
+        lines = self.sudo().line_ids.matched_credit_ids.credit_move_id
+        bills = lines.move_id.filtered(lambda move: move.move_type in JUDGED_TYPES)
+        return (lines & bills._vinsetra_approval_owed()).move_id
+
+    def _vinsetra_approval_lowers(self, bill):
+        """Whether this is a credit note that lowers what is owed on the bill: one of the bill's supplier that books no money.
+        It is the one entry that may settle a bill without its approval."""
+        self.ensure_one()
+        suppliers = self._vinsetra_approval_suppliers()
+        return bool(self.move_type == CREDIT_NOTE and suppliers and suppliers <= bill._vinsetra_approval_suppliers()
+                    and not money_lines(self.line_ids))
+
+    def _vinsetra_approval_check_settling(self):
+        """Refuses the posting of these entries where one of them was matched as a draft and settles a bill that lacks its
+        approval: a match is judged when it is made (account_partial_reconcile.py), and the bill can come to lack its approval
+        after that, by this same posting too. Odoo's own exchange difference entry is matched first and posted then, or posted
+        together with the bill or the entry that was a draft (account/models/account_move.py, `_post`)."""
+        if exchanging(self.env):
+            return
+        lacking = self._vinsetra_approval_settles().filtered(lambda bill: bill._vinsetra_approval_lacking())
+        for entry in lacking.line_ids.matched_debit_ids.debit_move_id.move_id & self.sudo():
+            for bill in entry._vinsetra_approval_settles() & lacking:
+                if entry.move_type != CREDIT_NOTE and bill._vinsetra_approval_books_nothing(entry):
+                    continue
+                if not entry._vinsetra_approval_lowers(bill):
+                    raise ValidationError(self.env._(
+                        "%(entry)s settles bill %(bill)s, whose payment nobody approved, so it cannot be confirmed yet. If the "
+                        "bill is a draft, confirm the bill first. Confirm %(entry)s after the approval of %(approver)s, or "
+                        "remove its match with the bill (Unreconcile).",
+                        entry=entry.display_name, bill=bill.display_name, approver=bill._vinsetra_approval_approver_name()))
 
     # ---- a posted document that changes
+
+    def _vinsetra_approval_may_change(self, vals):
+        """Whether a write of these values can change what a posted document was judged or approved on: one of CHANGES, or a
+        field after which Odoo computes the supplier's entity or the bank account again. A new payment method, for example,
+        puts the supplier's first account on the bill (account/models/account_move.py, `_compute_partner_bank_id`): the form
+        writes both, a program may write the method alone."""
+        computed = {self._fields[name] for name in ("commercial_partner_id", "partner_bank_id")}
+        return any(name in CHANGES or name in self._fields and not computed.isdisjoint(
+            self.pool.get_dependent_fields(self._fields[name])) for name in vals)
 
     @contextmanager
     def _vinsetra_approval_watch(self):
@@ -419,13 +496,17 @@ class AccountMove(models.Model):
         documents = self.sudo().filtered(
             lambda move: move.id not in outer and move.state == "posted" and move.move_type in (*JUDGED_TYPES, CREDIT_NOTE))
         bills = documents.filtered(lambda move: move.move_type in JUDGED_TYPES)
-        for bill in bills.filtered(lambda move: not move.vinsetra_judged_key):
-            # Posted before the module was installed: what it is now needs no approval, what it becomes does.
-            stamping(bill).write({"vinsetra_judged_key": bill._vinsetra_approval_bill_key()})
+        booked = {note: note._vinsetra_approval_booked() for note in documents - bills}
+        # Posted before the module was installed: what it is now needs no approval, what it becomes does.
+        unjudged = {bill: bill._vinsetra_approval_bill_key() for bill in bills if not bill.vinsetra_judged_key}
         before = {bill: (bill._vinsetra_approval_given_key(), bill._vinsetra_approval_owes(net=True)) for bill in bills}
         yield {WATCHED_KEY: Watched(outer | set(self.ids))}
         documents = documents.filtered(lambda move: move.state == "posted")
-        (documents - bills)._vinsetra_approval_check_credit_notes()
+        for bill, key in unjudged.items():
+            # Only a bill that changed gets a key: Odoo writes every bill a contact ever had when the contact joins a company.
+            if bill in documents and bill._vinsetra_approval_bill_key() != key:
+                stamping(bill).write({"vinsetra_judged_key": key})
+        (documents - bills)._vinsetra_approval_check_credit_notes(booked)
         changed = self.sudo().browse()
         for bill in bills & documents:
             key, owed = before[bill]
@@ -446,71 +527,133 @@ class AccountMove(models.Model):
             stamping(self.sudo()).write({"vinsetra_changed_by_ids": [Command.link(self.env.uid)]})
         self.sudo()._vinsetra_approval_sync_requests()
 
-    def _vinsetra_approval_check_credit_notes(self):
+    def _vinsetra_approval_booked(self):
+        """What the lines on accounts money moves through (common.py, `money_lines`) book: under False in the company's currency,
+        and under each currency of the lines; empty when there is no such line."""
+        self.ensure_one()
+        books = defaultdict(float)
+        for line in money_lines(self.line_ids):
+            books[False] += abs(line.balance)
+            books[line.currency_id] += abs(line.amount_currency)
+        return books
+
+    def _vinsetra_approval_check_credit_notes(self, booked=None):
         """A posted credit note owes the supplier nothing (Odoo would pay out one with a negative total), and one that settles
-        a bill without its approval books no money (common.py, `money_lines`), whatever its lines become."""
+        a bill without its approval, or a bill reset to draft, does not book more money than it did (common.py, `money_lines`).
+        `booked`: what each note booked before this write; the bill was free or approved when they were matched."""
         for note in self.filtered(lambda move: move._vinsetra_approval_limit_on()):
             if any((currency or note.company_currency_id).compare_amounts(amount, 0.0) > 0
                     for currency, amount in note._vinsetra_approval_owes(net=True).items()):
                 raise ValidationError(self.env._(
                     "Credit note %(note)s would owe %(supplier)s money: enter it as a vendor bill.",
                     note=note.display_name, supplier=note.partner_id.display_name))
-            bills = note.line_ids.matched_credit_ids.credit_move_id.move_id.filtered(
-                lambda move: move._vinsetra_approval_lacking())
-            if bills and money_lines(note.line_ids):
+            books, before = note._vinsetra_approval_booked(), booked and booked.get(note)
+            if not books or before and all(
+                    (currency or note.company_currency_id).compare_amounts(amount, before.get(currency, 0.0)) <= 0
+                    for currency, amount in books.items()):
+                continue
+            bills = note._vinsetra_approval_settles()
+            names = {"note": note.display_name, "account": money_lines(note.line_ids)[:1].account_id.display_name}
+            lacking = bills.filtered(lambda bill: bill._vinsetra_approval_lacking())
+            if lacking:
                 raise ValidationError(self.env._(
-                    "Credit note %(note)s settles bill %(bill)s, whose payment nobody approved, so it cannot name an account "
-                    "money moves through.", note=note.display_name, bill=bills[0].display_name))
+                    "Credit note %(note)s settles bill %(bill)s, whose payment nobody approved, so it cannot book money on "
+                    "%(account)s. To do that, remove the match first (Unreconcile).", bill=lacking[0].display_name, **names))
+            drafts = bills.filtered(lambda bill: bill.state != "posted")
+            if drafts:
+                raise ValidationError(self.env._(
+                    "Credit note %(note)s books money on %(account)s, and bill %(bill)s, matched with it, is not posted: "
+                    "confirm the bill first, or remove the match (Unreconcile).", bill=drafts[0].display_name, **names))
 
     def _vinsetra_approval_check_values(self, vals):
         """Refuses what no person writes on these documents: the module's own records, the amounts and the payment status
         Odoo computes, and a new type of a document that is posted or matched, which would never be judged. While the limit
         is on, a posted bill also keeps its supplier, and a bill reset to draft or cancelled with a payment matched keeps
-        its supplier and its day: it counts in that supplier's sums (`_vinsetra_approval_window_total`)."""
+        its supplier and its day: it counts in that supplier's sums (`_vinsetra_approval_window_total`). A bill and a credit
+        note matched with each other keep their supplier too, and a posted or matched document keeps its company."""
         if any(name in vals for name in STORED):
             raise UserError(self.env._(
                 "Odoo records the judgment and the approval of a bill's payment; they cannot be set by hand."))
         kinds = (*JUDGED_TYPES, CREDIT_NOTE)
-        typed = [name for name in COMPUTED if name in vals and not (name == "payment_state" and vals[name] in BLOCK)]
+        typed = [name for name in COMPUTED if name in vals]
         if typed and not self.env.su and not computing(self.env):
             for move in self.sudo():
-                # Compared as Odoo stores them: a sum of cents has a remainder far behind the point.
-                if move.move_type in kinds and any(
-                        move[name] != move._fields[name].convert_to_cache(vals[name], move) for name in typed):
-                    raise UserError(self.env._(
-                        "Odoo computes the amounts and the payment status of %(document)s; they cannot be set by hand.",
-                        document=move.display_name))
-        if not self.env.su and any(name in vals for name in ("partner_id", "invoice_date", "date")):
+                if move.move_type in kinds and any(move._vinsetra_approval_typed(name, vals[name]) for name in typed):
+                    move._vinsetra_approval_refuse_computed()
+        if not self.env.su and any(name in vals for name in ("partner_id", "invoice_date", "date", "company_id", "journal_id")):
             for move in self.sudo():
                 move._vinsetra_approval_check_place(vals)
         if "move_type" in vals:
             for move in self.sudo():
-                matched = move.line_ids.matched_debit_ids or move.line_ids.matched_credit_ids or move.matched_payment_ids
                 if (move.move_type != vals["move_type"] and (move.move_type in kinds or vals["move_type"] in kinds)
-                        and (move.state == "posted" or matched)):
+                        and (move.state == "posted" or move._vinsetra_approval_matched())):
                     raise UserError(self.env._(
                         "%(document)s is posted or matched with a payment, so its type cannot change: reset it to draft and "
                         "remove its matches first.", document=move.display_name))
 
-    def _vinsetra_approval_check_place(self, vals):
-        """Where a bill counts, its supplier and its day, against a write of them (`_vinsetra_approval_check_values`)."""
+    def _vinsetra_approval_refuse_computed(self):
+        raise UserError(self.env._(
+            "Odoo computes the amounts and the payment status of %(document)s; they cannot be set by hand.",
+            document=self.display_name))
+
+    def _vinsetra_approval_typed(self, name, value):
+        """Whether this value of a computed field is somebody's own. Two values of the payment status come from Odoo: its block of
+        a payment (BLOCK), and "paid" from the form of a draft that is settled, or matched in part and corrected to the matched
+        amount, where another status is stored ("reversed" after a credit note, "partial"): for the form's unsaved copy Odoo
+        finds no match (account/models/account_move.py, `_compute_payment_state`), so `write` has it computed again."""
         self.ensure_one()
-        if self.move_type not in JUDGED_TYPES or not self._vinsetra_approval_limit_on():
+        # Compared as Odoo stores them: a sum of cents has a remainder far behind the point.
+        stored, value = self[name], self._fields[name].convert_to_cache(value, self)
+        if name == "payment_state" and (value in BLOCK or value == "paid" and self.state == "draft" and (
+                stored not in UNPAID or self._vinsetra_approval_matched())):
+            return False
+        return stored != value
+
+    def _vinsetra_approval_check_place(self, vals):
+        """Where a bill counts, its company, its supplier and its day, against a write of them
+        (`_vinsetra_approval_check_values`), and the supplier of a bill and of a credit note while they are matched."""
+        self.ensure_one()
+        if self.move_type not in (*JUDGED_TYPES, CREDIT_NOTE) or not self._vinsetra_approval_limit_on():
             return
+        # Odoo lets the journal of a posted document change when its number is taken off in the same write
+        # (account/models/account_move.py, `write`), and the company follows the journal.
+        named = {name: self[name].browse(self._fields[name].convert_to_cache(vals[name], self) or ())
+                 for name in ("company_id", "journal_id") if name in vals}
+        company = named.get("company_id", self.company_id) | named.get("journal_id", self.journal_id).company_id
+        if company.root_id != self.company_id.root_id and (self.state == "posted" or self._vinsetra_approval_matched()):
+            raise UserError(self.env._(
+                "%(document)s is posted or matched, so it stays in %(company)s: reset it to draft and remove its matches "
+                "(Unreconcile) first.", document=self.display_name, company=self.company_id.name))
         new = {name: self._fields[name].convert_to_cache(vals[name], self) if name in vals else self[name]
                for name in ("invoice_date", "date")}
-        other_supplier = "partner_id" in vals and (
-            self._fields["partner_id"].convert_to_cache(vals["partner_id"], self) or False) != self.partner_id.id
-        if self.state == "posted":
+        partner = self.env["res.partner"].browse(
+            self._fields["partner_id"].convert_to_cache(vals["partner_id"], self) if "partner_id" in vals else self.partner_id.id)
+        other_supplier = partner != self.partner_id
+        other_entity = partner.commercial_partner_id != self.partner_id.commercial_partner_id
+        if self.move_type == CREDIT_NOTE:
+            bills = self._vinsetra_approval_settles()
+            if other_entity and bills:
+                raise UserError(self.env._(
+                    "%(note)s is matched with %(bill)s: remove the match (Unreconcile) before you change its supplier.",
+                    note=self.display_name, bill=bills[0].display_name))
+        elif self.state == "posted":
             if other_supplier:
                 raise UserError(self.env._(
                     "Bill %(bill)s is posted, so its supplier cannot change: reset it to draft first.",
                     bill=self.display_name))
+        elif other_entity and self._vinsetra_approval_settled_by() and not self._vinsetra_approval_has_money():
+            raise UserError(self.env._(
+                "%(note)s is matched with %(bill)s: remove the match (Unreconcile) before you change the supplier of the bill.",
+                bill=self.display_name, note=self._vinsetra_approval_settled_by().debit_move_id.move_id[0].display_name))
         elif (other_supplier or (new["invoice_date"] or new["date"]) != self._vinsetra_approval_day()) \
                 and self._vinsetra_approval_has_money():
             raise UserError(self.env._(
                 "A payment is matched with bill %(bill)s: remove the match (Unreconcile) before you change the supplier or the "
                 "date of the bill.", bill=self.display_name))
+
+    def _vinsetra_approval_matched(self):
+        self.ensure_one()
+        return bool(self.line_ids.matched_debit_ids or self.line_ids.matched_credit_ids or self.matched_payment_ids)
 
     # ---- the approval
 
@@ -690,8 +833,7 @@ class AccountMove(models.Model):
         if operator != "in":
             return NotImplemented
         assert list(value) == [True]
-        candidates = self.sudo().search([("state", "=", "posted"), ("vinsetra_judged_key", "!=", False), *OPEN])
-        return [("id", "in", candidates._vinsetra_approval_waiting().ids)]
+        return [("id", "in", self._vinsetra_approval_search_waiting([]).ids)]
 
     # ---- the writes
 
@@ -709,6 +851,10 @@ class AccountMove(models.Model):
             vals_list = [dict(vals, **dict.fromkeys(STORED, False)) for vals in vals_list]
         # A bill is judged when it is posted, so it is always made as a draft.
         moves = super().create([{"state": "draft", **vals} for vals in vals_list])
+        for move in moves.sudo():
+            # Odoo computes the rest of what is typed here again when the document is posted.
+            if not self.env.su and move.move_type in (*JUDGED_TYPES, CREDIT_NOTE) and move.payment_state == LEGACY:
+                move.with_env(self.env)._vinsetra_approval_refuse_computed()
         for bill in moves.sudo().filtered(lambda move: move.move_type in JUDGED_TYPES and move.matched_payment_ids):
             bill._vinsetra_approval_check_payments(bill.matched_payment_ids)
         return moves
@@ -754,13 +900,17 @@ class AccountMove(models.Model):
             posters = {move.id: (given.get(move.id) if isinstance(given, Posters) else None)
                        or move._vinsetra_approval_author() for move in newly}
         linked = {move.id: move.sudo().matched_payment_ids for move in self} if "matched_payment_ids" in vals else None
-        if any(name in vals for name in CHANGES):
+        if self._vinsetra_approval_may_change(vals):
             with self._vinsetra_approval_watch() as context:
                 result = super(AccountMove, self.with_context(**context)).write(vals)
         else:
             result = super().write(vals)
+        if vals.get("payment_state") == "paid" and not self.env.su:
+            # What a form says of a draft whose match it does not see (`_vinsetra_approval_typed`).
+            self.env.add_to_compute(self._fields["payment_state"], self.filtered(lambda move: move.state == "draft"))
         if newly:
             newly._vinsetra_approval_judge(posters)
+            newly._vinsetra_approval_settles()._vinsetra_approval_sync_requests()
         if left:
             left._vinsetra_approval_forget()
         # The entry of a payment, posted or taken back by itself (account_payment.py, `_vinsetra_approval_left`).
@@ -800,6 +950,12 @@ class AccountMove(models.Model):
                     "%(approver)s. Remove its match first (Unreconcile): the bill then waits for the approval, and can be "
                     "matched again after it.",
                     entry=entry.display_name, bill=self.display_name, approver=self._vinsetra_approval_approver_name()))
+            if entry._name == self._name and entry.move_type == CREDIT_NOTE and money_lines(entry.line_ids):
+                raise ValidationError(self.env._(
+                    "%(note)s books money on %(account)s, so it cannot be matched with bill %(bill)s: the bill waits for the "
+                    "payment approval of %(approver)s.",
+                    note=entry.display_name, account=money_lines(entry.line_ids)[:1].account_id.display_name,
+                    bill=self.display_name, approver=self._vinsetra_approval_approver_name()))
             raise ValidationError(self.env._(
                 "%(entry)s cannot be matched with bill %(bill)s: the bill waits for the payment approval of %(approver)s.",
                 entry=entry.display_name, bill=self.display_name, approver=self._vinsetra_approval_approver_name()))

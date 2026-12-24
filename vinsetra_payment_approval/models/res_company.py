@@ -11,7 +11,7 @@ off.
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
-from .common import OPEN
+from .common import OPEN, PAID_BY_A_DRAFT
 
 RULES = ("vinsetra_approval_limit", "vinsetra_approver_id")
 
@@ -45,9 +45,12 @@ class ResCompany(models.Model):
         return result
 
     def _vinsetra_approval_sync_open_bills(self):
-        self.env["account.move"].sudo().search([
-            ("company_id", "child_of", self.ids), ("state", "=", "posted"), ("vinsetra_judged_key", "!=", False), *OPEN,
-        ])._vinsetra_approval_sync_requests()
+        bills = self.env["account.move"].sudo()
+        for still_open in (OPEN, PAID_BY_A_DRAFT):
+            bills |= bills.search([
+                ("company_id", "child_of", self.ids), ("state", "=", "posted"), ("vinsetra_judged_key", "!=", False),
+                *still_open])
+        bills._vinsetra_approval_sync_requests()
 
     @api.constrains("vinsetra_approval_limit")
     def _check_vinsetra_approval_limit(self):

@@ -15,6 +15,11 @@ UNPAID = ("not_paid", "partial", "blocked")
 # journal entry is linked to it (account/models/account_move.py, `_compute_payment_state`, `matched_payment_ids`), and no line
 # of the bill is matched then.
 OPEN = ["|", ("payment_state", "in", UNPAID), ("amount_residual", "!=", 0.0)]
+# A bill matched with an entry that is not posted. Odoo lets a draft be matched, keeps the matches of an entry reset to draft
+# (account/models/account_move.py, `button_draft`), and calls the bill paid all the same. The state is read from the entry,
+# not from the copy of it on the lines (`parent_state`).
+PAID_BY_A_DRAFT = [
+    ("line_ids", "any", [("matched_debit_ids", "any", [("debit_move_id.move_id.state", "!=", "posted")])])]
 # The states of a payment that left draft (account/models/account_payment.py, `state`).
 SENT = ("in_process", "paid")
 # The payments whose money left by the books: sent, or in another state with their journal entry posted all the same.

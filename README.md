@@ -28,13 +28,13 @@ Both modules list what they do not cover. Read those sections before you rely on
 
 ## Tests
 
-165 tests: 83 for Bank Account Guard and 82 for Vendor Payment Approval. The actions under test run as users who have only the rights of their role, except where a test is about code that runs with all rights. The tests do not prove that there is no way round the checks.
+193 tests: 83 for Bank Account Guard and 110 for Vendor Payment Approval. The actions under test run as users who have only the rights of their role, except where a test is about code that runs with all rights. The tests do not prove that there is no way round the checks.
 
 Clone this repository into the root of an Odoo 19 source checkout, and run from that root, with a PostgreSQL user that may create databases:
 
     python odoo-bin -d test_payment_controls --addons-path=odoo/addons,addons,odoo-payment-controls -i vinsetra_account_bank_guard,vinsetra_payment_approval --test-tags /vinsetra_account_bank_guard,/vinsetra_payment_approval --stop-after-init
 
-Use a new, empty database: the tests run at the installation. In Git Bash on Windows put `MSYS_NO_PATHCONV=1` before the command, or the tags that start with a slash are turned into paths. The run is complete when the log ends with "0 failed, 0 error(s) of 165 tests"; a smaller number means that a tag was not read.
+Use a new, empty database: the tests run at the installation. In Git Bash on Windows put `MSYS_NO_PATHCONV=1` before the command, or the tags that start with a slash are turned into paths. The run is complete when the log ends with "0 failed, 0 error(s) of 193 tests"; a smaller number means that a tag was not read.
 
 The modules were tested on Odoo 19.0 Community, build 20261127, each alone and both together. They were not tested on Odoo Enterprise or on other versions.
 

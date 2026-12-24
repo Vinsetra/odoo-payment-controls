@@ -9,10 +9,9 @@ customer, the customer's account entered, and the contact put back. So such a us
 outside contact, out of it or anywhere else. A user who may write contacts and no bank account at all is left alone.
 
 A contact moves by its own `parent_id`, by "Is a Company" (`is_company`), which makes it a company of its own under the same
-parent, or by the `child_ids` of a company, in a write or in the create of a new contact: there Odoo writes each child's
-`parent_id` at the level of the field, not through this `write` (odoo/orm/fields_relational.py, One2many `write_real`,
-`lines[inverse] = ...`; odoo/orm/fields.py, `__set__`, records protected while their company is written), so the commands are
-read here.
+parent, or by the `child_ids` of a company, in a write or in the create of a new contact. There Odoo writes each child's
+`parent_id` through this `write` too, but as the user of the request (odoo/orm/fields_relational.py, One2many `write_real`,
+`_check_sudo_commands`), not as the user this write is made for (`with_user`), so the commands are read here as well.
 
 The scope reads the commercial entity of the account's contact, a stored field that Odoo computes from `parent_id` and
 `is_company` (base/models/res_partner.py, `commercial_partner_id`, `_compute_commercial_partner`); the ORM takes it in a

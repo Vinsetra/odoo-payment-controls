@@ -7,10 +7,10 @@ supplier they have now, and whoever moved the contact approves none of its bills
 `_vinsetra_approval_follow_supplier`). The open bills of the company they join are judged again too, where their sum has grown.
 
 A contact moves by its own `parent_id`, by "Is a Company" (`is_company`), which makes it a company of its own under the same
-parent, or by the `child_ids` of a company, in a write or in the create of a new contact: there Odoo writes each child's
-`parent_id` at the level of the field, not through this `write` (odoo/orm/fields_relational.py, One2many `write_real`), so the
-commands are read here. The entity itself (`commercial_partner_id`) is a stored computed field, which the ORM takes in a write
-like any other.
+parent, or by the `child_ids` of a company, in a write or in the create of a new contact. There Odoo writes each child's
+`parent_id` through this `write` too, but as the user of the request (odoo/orm/fields_relational.py, One2many `write_real`,
+`_check_sudo_commands`), not as the user this write is made for (`with_user`), so the commands are read here as well. The entity
+itself (`commercial_partner_id`) is a stored computed field, which the ORM takes in a write like any other.
 """
 
 from odoo import Command, api, models
@@ -40,14 +40,17 @@ class ResPartner(models.Model):
         return moved
 
     def _vinsetra_approval_joined(self, vals, moved):
-        """The companies that contacts moved by `vals` may join."""
-        joined = self if vals.get("child_ids") else self.browse()
-        for name in ("parent_id", "commercial_partner_id"):
-            if vals.get(name):
-                joined |= self.browse(self._fields[name].convert_to_cache(vals[name], self) or ())
+        """The companies that contacts moved by `vals` may join. An entity written by itself is taken as it is: the contact it
+        names can have another one."""
+        def named(name):
+            return self.browse(vals.get(name) and self._fields[name].convert_to_cache(vals[name], self) or ())
+
+        joined = named("parent_id")
+        if vals.get("child_ids"):
+            joined |= self
         if "is_company" in vals:
             joined |= moved.sudo().parent_id.with_env(self.env)
-        return joined.sudo().exists().commercial_partner_id
+        return joined.sudo().exists().commercial_partner_id | named("commercial_partner_id").sudo().exists()
 
     def _vinsetra_approval_bills_moved_by(self, vals):
         Move = self.env["account.move"]
