@@ -7,7 +7,7 @@
         <field name="arch" type="xml">
             <block id="print_vendor_checks_setting_container" position="inside">
                 <setting id="vinsetra_payment_approval" string="Payment approval" company_dependent="1"
-                         help="A supplier whose bills come to more than the limit in 30 days is paid only after the approver agrees; nobody approves a bill they posted or changed after it was posted. Zero turns it off.">
+                         help="A supplier whose bills come to more than the limit in 30 days is paid only after the approver agrees. The person who posted a bill last, or changed its supplier, date, amount or bank account after that, cannot approve it. Zero turns it off.">
                     <div class="content-group">
                         <div class="row mt8">
                             <label for="vinsetra_approval_limit" string="Limit" class="col-lg-4 o_light_label"/>

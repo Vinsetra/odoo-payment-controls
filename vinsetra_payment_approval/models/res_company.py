@@ -25,7 +25,8 @@ class ResCompany(models.Model):
              "that holds its date. Zero turns the approval off.")
     vinsetra_approver_id = fields.Many2one(
         "res.users", string="Payment approver", domain=[("share", "=", False)], groups="base.group_user",
-        help="Approves the payments of bills above the limit; never of a bill they posted or changed after it was posted.")
+        help="Approves the payments of bills above the limit; never of a bill they posted last, or whose supplier, date, "
+             "amount or bank account they changed after that.")
 
     def _vinsetra_approval_check_rights(self, vals):
         if any(name in vals for name in RULES) and not (self.env.su or self.env.user.has_group("base.group_system")):

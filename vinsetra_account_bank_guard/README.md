@@ -2,7 +2,7 @@
 
 A payment out of a bank journal goes only to the payee's own trusted bank account, and a person who entered or changed that account cannot trust it.
 
-The case it was written for: a letter "from the supplier" says that their bank details have changed. Somebody types the new account in, and the next payment goes to it. With this module that takes two people: the one who typed the account cannot be the one who trusts it, and no payment to it leaves draft before it is trusted.
+The case it was written for: a letter "from the supplier" says that their bank details have changed. Somebody types the new account in, and the next payment can go to it. With this module that takes two people: the one who typed the account cannot be the one who trusts it, and no payment to it leaves draft before it is trusted.
 
 Odoo 19 Community. Depends on `account` and `purchase`, so the Purchase app is installed too if you do not have it. Licence LGPL-3.
 
@@ -11,7 +11,7 @@ Odoo 19 Community. Depends on `account` and `purchase`, so the Purchase app is i
 - A bank account has a "Send Money" switch, trusted or untrusted, but a payment is posted to an untrusted account all the same.
 - A person who may change bank accounts and has the right "Bank / Validate bank account" can trust any account, the one they have just typed in included.
 - A trusted account keeps its number and its contact (Account Holder on the form) locked. The holder name (Account Holder Name), the bank and the clearing number stay open to change.
-- A buyer cannot enter a supplier's bank account at all without the right "Contact / Creation", which opens every contact and its bank accounts. Only the accounts of employees stay closed, if you use the Employees app and the buyer has no right in Invoicing.
+- A buyer cannot enter a supplier's bank account at all without the right "Contact / Creation", which opens every contact and its bank accounts. Only the accounts of employees stay closed, if you use the Employees app and the buyer has no right in it or in Invoicing.
 
 ## What it adds
 
@@ -21,13 +21,15 @@ A payment that names no payee is refused too. When you move money from the bank 
 
 If the journal entry of a payment that comes in also has a line that takes money out of the bank account (100 in, 2 out), it needs a trusted account of the payer. A fee written off in Register Payment is left alone.
 
-A payment that was sent is judged again when its payee, account, amount or currency changes, also when the currency changes because another journal was chosen. A payment whose journal entry is posted counts as sent.
+A payment that was sent is judged again when its payee, account, amount or currency changes, also when the currency changes because another journal was chosen. A payment whose journal entry is posted counts as sent. Switching the trust of its account off later does not stop it: reset the payment to draft, and it is checked again when it is posted.
 
-**Two people for an account.** Each bank account shows "Entered by", the person who entered it or last changed where the money goes, and "Changed since trusted by". Earlier people are in the history of the account. Whoever entered the account, or changed its number, holder, bank or clearing number since it was last trusted, cannot trust it. Trusting it empties the list. Whoever has the right to trust accounts may still switch the trust off, for their own entries too. An account that was deleted and entered again is untrusted. A new name of the contact also changes the holder name of its untrusted accounts, so it counts as a change by the person who typed the name; a trusted account keeps the old holder name.
+**Two people for an account.** Each bank account shows "Entered by", the person who entered it or last changed where the money goes, and "Changed since trusted by". Earlier people are in the history of the account. Whoever entered the account, or changed its number, holder, bank or clearing number since it was last trusted, cannot trust it. Trusting it empties the list. Whoever has the right to trust accounts may still switch the trust off, for their own entries too. An account that was deleted and entered again is untrusted, unless it belongs to one of your own companies. A new name of the contact also changes the holder name of its untrusted accounts, so it counts as a change by the person who typed the name; a trusted account keeps the old holder name, unless it belongs to one of your own companies.
 
-**A trusted account is locked.** Its holder name, bank and clearing number are locked together with the number, until somebody switches the trust off. The payment codes that some country packages of Odoo add, and print in a QR code or a payment file in place of the number, are locked too. The one left out is the merchant code of Indonesia's QRIS, which only an administrator can see or change.
+**A trusted account is locked.** Its holder name, bank and clearing number are locked together with the number, until a person with the right to trust accounts switches the trust off. The payment codes that some country packages of Odoo add, and print in a QR code or a payment file in place of the number, are locked too. The one left out is the merchant code of Indonesia's QRIS, which only an administrator can see or change.
 
 **A payment keeps the account it names.** While a payment is in process or paid, the details the bank uses (number, holder, bank, clearing number) cannot be changed on its account, even after the trust is switched off. New details are entered as a new bank account.
+
+Both locks have one exception: when you rename one of your own companies, its accounts take the new holder name.
 
 If only the holder, the bank or the clearing number was wrong and the number stays the same: switch "Send Money" off on the old account, choose another contact in Account Holder, for example one you make for old accounts, and enter the number again for the supplier. Odoo keeps one account of a number per contact, so the old one has to move first; it keeps its old holder name. Another person trusts the new account.
 
@@ -37,7 +39,7 @@ If only the holder, the bank or the clearing number was wrong and the number sta
 
 Only a person with the right "Accounting / Administrator", or an administrator of the database, names, changes or removes the Outstanding Payments or Outstanding Receipts account of a payment method in a journal. A payment is booked on that account, and by it the check knows whether the money left the bank or the cash box.
 
-**Buyers maintain the supplier records.** Purchase administrators, and the new group "Supplier records", enter and change the bank accounts of outside contacts, and cannot trust them. They find the list in Purchase > Orders > Vendor Bank Accounts, so a buyer needs no right in Invoicing for it. The list shows the accounts of all contacts, your own companies included; those of employees are in it only for a person who also has Accounting / Invoicing. A buyer can change only those of outside contacts.
+**Buyers maintain the supplier records.** Purchase administrators, and the new group "Supplier records", enter and change the bank accounts of outside contacts. This alone does not let them trust an account: that takes the right "Bank / Validate bank account". They find the list in Purchase > Orders > Vendor Bank Accounts, so a buyer needs no right in Invoicing for it. The list shows the accounts of all contacts, your own companies included; those of employees are in it only for a person who also has Accounting / Invoicing or a right in the Employees app. A buyer can change only those of outside contacts.
 
 An outside contact is not a company of the database, and neither it nor any person under it is an employee or a user, portal users included. If somebody at a supplier uses your portal, a person with "Contact / Creation" enters that supplier's accounts.
 
@@ -47,16 +49,18 @@ Without "Contact / Creation", neither the group nor a Purchase administrator can
 
 ## Set up
 
-1. Before you install it, check the bank accounts of your suppliers and switch "Send Money" on for those that are right. After the installation this takes a person who did not enter the account. The accounts are on the page Invoicing of each contact; if the Contacts app is installed, an administrator also has the whole list in Contacts > Configuration > Bank Accounts > Bank Accounts.
-2. Install the module. For the accounts that are already there, "Entered by" is the user who created the account. An untrusted one also lists the user who last changed it.
+1. Before you install it, check the bank accounts of your suppliers and switch "Send Money" on for those that are right. After the installation this takes a person who did not enter the account. The accounts are on the page Invoicing of the supplier's contact, which people with a right in Invoicing can see. If the contact is a person who works for a company, open the contact of the company. If the Contacts app is installed, an administrator also has the whole list in Contacts > Configuration > Bank Accounts > Bank Accounts. Everybody else you pay from the bank needs a trusted account too: employees whose expenses you pay back, customers who get a refund, and your own company when you move money to the cash box or a card.
+2. Install the module. For the accounts that are already there, "Entered by" is the user who created the account. An untrusted one also lists the user who last changed it. One that is already trusted stays trusted, whoever entered it, so switch "Send Money" off for those you have not checked. Nobody is recorded as having changed such an account, so the person who entered it can switch it on again alone: look at "Entered by" and the history first.
 3. Choose the person who checks new accounts, for example by calling the supplier on the number you already have, and give them three rights in Settings > Users & Companies > Users, the tab Access Rights: "Bank / Validate bank account", which lets them trust an account; "Contact / Creation", without which Odoo does not let them change one; and Accounting / Invoicing, which shows them the list. For somebody who should have no Invoicing right and check outside contacts only, Purchase / User and the group "Supplier records" (step 4) do in place of the last two.
 4. Give the group "Supplier records" to buyers who enter suppliers, beside their usual Purchase / User right: in [developer mode](../README.md#install), Settings > Users & Companies > Groups. Take "Contact / Creation" away from the buyers who should enter the accounts of outside contacts only.
 
 At least two people are needed: one enters accounts, another has the rights to trust them. If the person who trusts accounts corrects one, somebody else with those rights must trust it.
 
-The person who checks accounts finds them all, with their holders, in Invoicing > Vendors > Vendor Bank Accounts, or, without the accounts of employees, in Purchase > Orders > Vendor Bank Accounts. To check many at once, use the filter Untrusted, and switch "Send Money" on for those that are right. The people named in "Changed since trusted by" cannot do this for their own.
+The person who checks accounts finds them, with their holders, in Invoicing > Vendors > Vendor Bank Accounts, or in Purchase > Orders > Vendor Bank Accounts. The accounts of employees are in both lists only for a person with Accounting / Invoicing or a right in the Employees app. To check many at once, use the filter Untrusted, tick the rows that are right, and switch "Send Money" on in one of them. The people named in "Changed since trusted by" cannot do this for their own.
 
 Before you trust an account, reload its page, and read the number once more after the save. Somebody else may have changed the account while the page was open, and the trust is given to the number in the database.
+
+If the supplier no longer uses the old account, switch its "Send Money" off and archive it. Otherwise Odoo can keep putting the old account on new bills, and a payment to it is not refused.
 
 Accounts that come in by an import or with an electronic invoice are untrusted, unless an administrator imports them with "Send Money" switched on.
 
@@ -77,14 +81,14 @@ Payments sent before the installation are not checked, and Odoo can still mark t
 
 ## Payments that other apps make
 
-Some apps make a payment and post it in one step, with no place to choose a bank account: Odoo takes the first one in the payee's list. From a bank journal the check refuses these payments too, when that account is not trusted, when the payee has none, or when the payment names no payee:
+Some apps make a payment and post it in one step, or do not show the bank account on it, so there is no place to choose one: Odoo takes the one named on the bill or, if there is none, the first one in the payee's list. From a bank journal the check refuses these payments too, when that account is not trusted, when the payee has none, or when the payment names no payee:
 
 - an expense paid by the company (Expenses);
 - a refund of an online payment;
 - a check, whose form does not show the bank account;
 - the closing of a Point of Sale session, in two cases: the day's refunds on a bank payment method are more than its sales; or the method has "Identify Customer" on, and a customer got a refund.
 
-The way out is to name the payee (on an expense, the Vendor), and to archive the old account, or drag the trusted one to the top of the list on the contact.
+On an expense, name the payee in the field Vendor. If Odoo takes an old account, archive it, or put the trusted one first: on the contact's page Invoicing point at the line under Bank accounts, press the arrow that appears, and drag the trusted account to the top of the list that opens. In the first of the two cases of Point of Sale the payment names no payee, and there is no field for one.
 
 If you use one of them, try it on a copy of your database first. Expenses paid by a company card can go through a credit card journal, which is not checked.
 

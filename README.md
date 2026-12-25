@@ -7,9 +7,9 @@ Two modules for Odoo 19 Community that put a second person between a vendor bill
 | Module | Name in Odoo | What it does |
 |---|---|---|
 | [vinsetra_account_bank_guard](vinsetra_account_bank_guard/README.md) | Bank Account Guard | A payment out of a bank journal goes only to the payee's own trusted bank account, and a person who entered or changed that account cannot trust it. |
-| [vinsetra_payment_approval](vinsetra_payment_approval/README.md) | Vendor Payment Approval | A supplier whose bills come to more than a limit in any 30 days is paid only after the approver agrees, and nobody approves a bill they posted or changed after it was posted. |
+| [vinsetra_payment_approval](vinsetra_payment_approval/README.md) | Vendor Payment Approval | A supplier whose bills come to more than a limit in any 30 days is paid only after the approver agrees, and the approver is never the person who posted the bill last or changed its supplier, date, amount or bank account after that. |
 
-Each works alone. Together they ask two different questions about a payment: has a second person trusted this bank account, and, above the limit, has somebody other than the person who posted the bill agreed to pay it.
+Each works alone. Together they ask two different questions about a payment: has a second person trusted this bank account, and, above the limit, has somebody other than the person who posted the bill last agreed to pay it.
 
 The checks on payments do not depend on which button is pressed. They hold for the Pay button, a payment typed by hand, an import, a call over the API and a scheduled job, and they hold for administrators too. A refused step leaves nothing behind, no journal entry included.
 
